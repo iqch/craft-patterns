@@ -1,0 +1,6 @@
+/target/
+/.versions/
+**/.versions/
+*.ppm
+*.log
+/scripts/build/reports/

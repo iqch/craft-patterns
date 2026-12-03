@@ -1,0 +1,12 @@
+[package]
+name = "craft-patterns"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT OR Apache-2.0"
+description = "Deterministic scalar and vector procedural fields for compositing, displacement and masks"
+readme = "README.md"
+keywords = ["noise", "procedural", "patterns", "displacement", "compositing"]
+categories = ["graphics", "multimedia::images", "rendering"]
+
+[dependencies]

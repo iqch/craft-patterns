@@ -1,0 +1,18 @@
+craft-patterns
+Copyright (c) 2026 craft-patterns contributors.
+
+This library is available under the MIT License or Apache License, Version 2.0,
+at your option. See LICENSE-MIT and LICENSE-APACHE.
+
+Adapted third-party source:
+  src/noise.rs was adapted from crates/texel/src/noise.rs in TextureCraft,
+  https://github.com/storytold/texturecraft
+  Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors.
+  Source licensed under MIT OR Apache-2.0; both license texts accompany this library.
+
+The standalone patterns.rs, raster.rs, gallery example and build scripts are
+craft-patterns implementation code. No Substance SBS libraries, materials,
+models, screenshots, fonts, icons or trademark assets are bundled.
+
+The names ArtCraft and TextureCraft are used here only to identify provenance;
+no ArtCraft brand assets or trademark rights are included.
