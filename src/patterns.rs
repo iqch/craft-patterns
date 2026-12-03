@@ -100,6 +100,11 @@ pub struct Sampler {
     pub seed: u32,
     /// Spatial frequency in cycles/lattice units per one input coordinate unit.
     pub frequency: f32,
+    /// Uniform pattern zoom. 1.0 preserves the original pattern; 2.0 doubles
+    /// feature size; 0.5 halves it. Anchored at the coordinate origin.
+    /// Valid finite positive values are limited to 0.001..=1000.0.
+    /// Invalid values fall back to 1.0.
+    pub zoom: f32,
     /// Number of fractal octaves (clamped to 1..=12).
     pub octaves: u8,
     pub lacunarity: f32,
@@ -115,6 +120,7 @@ impl Default for Sampler {
         Self {
             seed: 0,
             frequency: 6.0,
+            zoom: 1.0,
             octaves: 5,
             lacunarity: 2.0,
             gain: 0.5,
@@ -151,6 +157,23 @@ fn hash2(x: i32, y: i32, seed: u32) -> f32 {
     noise::cell_hash(x, y, 0, seed)
 }
 
+/// Convert frequency and zoom into the spatial rate shared by all generators
+/// and vector derivatives. Zoom deliberately leaves `Sampler.time` unchanged.
+#[inline]
+fn spatial_frequency(s: &Sampler) -> f32 {
+    let frequency = if s.frequency.is_finite() {
+        s.frequency.abs().max(0.0001)
+    } else {
+        6.0
+    };
+    let zoom = if s.zoom.is_finite() && s.zoom > 0.0 {
+        s.zoom.clamp(0.001, 1000.0)
+    } else {
+        1.0
+    };
+    frequency / zoom
+}
+
 #[inline]
 fn fractal(point: [f32; 3], s: &Sampler, shape: fn(f32) -> f32) -> f32 {
     let mut p = point;
@@ -182,11 +205,7 @@ fn fractal(point: [f32; 3], s: &Sampler, shape: fn(f32) -> f32) -> f32 {
 }
 
 fn raw(pattern: Pattern, xy: [f32; 2], s: &Sampler) -> f32 {
-    let freq = if s.frequency.is_finite() {
-        s.frequency.abs().max(0.0001)
-    } else {
-        6.0
-    };
+    let freq = spatial_frequency(s);
     let x = xy[0] * freq;
     let y = xy[1] * freq;
     let t = s.time;
@@ -353,11 +372,7 @@ pub fn sample_vector(pattern: Pattern, mode: VectorMode, xy: [f32; 2], s: &Sampl
             sample_scalar(pattern, [xy[0] + 17.31, xy[1] - 31.73], &other) * 2.0 - 1.0,
         ];
     }
-    let freq = if s.frequency.is_finite() {
-        s.frequency.abs().max(0.0001)
-    } else {
-        6.0
-    };
+    let freq = spatial_frequency(s);
     let h = (0.001 / freq).clamp(0.000_01, 0.01);
     let dx = (sample_scalar(pattern, [xy[0] + h, xy[1]], s)
         - sample_scalar(pattern, [xy[0] - h, xy[1]], s))
@@ -410,6 +425,80 @@ mod tests {
                 let b = sample_scalar(pattern, [point[0] + 1.0, point[1] + 2.0], &s);
                 assert!((a - b).abs() < 0.0001, "{:?}: {} vs {}", pattern, a, b);
             }
+        }
+    }
+
+    #[test]
+    fn zoom_scales_all_scalar_and_vector_patterns() {
+        let enlarged = Sampler {
+            seed: 77,
+            frequency: 6.0,
+            zoom: 2.0,
+            time: 1.25,
+            ..Sampler::default()
+        };
+        // Zoom by two must be identical to halving spatial frequency.
+        let reference = Sampler {
+            frequency: 3.0,
+            zoom: 1.0,
+            ..enlarged
+        };
+        for pattern in Pattern::ALL {
+            for xy in [[0.217, 0.673], [-0.51, 0.72], [1.22, -0.34]] {
+                assert_eq!(
+                    sample_scalar(pattern, xy, &enlarged).to_bits(),
+                    sample_scalar(pattern, xy, &reference).to_bits(),
+                    "{:?}: {:?}",
+                    pattern,
+                    xy
+                );
+                for mode in [
+                    VectorMode::Independent,
+                    VectorMode::Gradient,
+                    VectorMode::Curl,
+                ] {
+                    assert_eq!(
+                        sample_vector(pattern, mode, xy, &enlarged),
+                        sample_vector(pattern, mode, xy, &reference),
+                        "{:?}/{:?}: {:?}",
+                        pattern,
+                        mode,
+                        xy
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_zoom_falls_back_to_one() {
+        let baseline = Sampler::default();
+        for zoom in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let invalid = Sampler { zoom, ..baseline };
+            for pattern in Pattern::ALL {
+                let xy = [0.187, 0.519];
+                assert_eq!(
+                    sample_scalar(pattern, xy, &baseline).to_bits(),
+                    sample_scalar(pattern, xy, &invalid).to_bits(),
+                    "{:?}: zoom={:?}",
+                    pattern,
+                    zoom
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_preserves_periodicity() {
+        let sampler = Sampler {
+            zoom: 3.0,
+            period: Some([1.0, 2.0]),
+            ..Sampler::default()
+        };
+        for pattern in Pattern::ALL {
+            let a = sample_scalar(pattern, [0.17, 0.42], &sampler);
+            let b = sample_scalar(pattern, [1.17, 2.42], &sampler);
+            assert!((a - b).abs() < 0.0001, "{:?}: {} vs {}", pattern, a, b);
         }
     }
 

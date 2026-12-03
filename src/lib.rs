@@ -5,6 +5,7 @@
 //! * Pixel coordinates are supplied by the caller; frame numbering and FPS are not inferred.
 //! * Scalar samples are clamped to [0, 1]; vector samples use normalized field units.
 //! * `period` sets an exact periodic boundary in the supplied coordinate space.
+//! * `zoom` uniformly scales pattern details about the input coordinate origin (default 1.0).
 //!
 //! This crate is independent of Craft Compositor, GUI and PBR materials.
 

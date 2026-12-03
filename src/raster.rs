@@ -71,6 +71,31 @@ mod tests {
     }
 
     #[test]
+    fn zoomed_roi_is_bitwise_identical_to_cropped_whole() {
+        let sampler = Sampler {
+            zoom: 2.25,
+            seed: 71,
+            ..Sampler::default()
+        };
+        for pattern in Pattern::ALL {
+            let mut full = [0.0; 24 * 20];
+            let mut roi = [0.0; 7 * 8];
+            render_scalar_into(pattern, &sampler, [0, 0], [24, 20], 0.03, &mut full).unwrap();
+            render_scalar_into(pattern, &sampler, [11, 4], [7, 8], 0.03, &mut roi).unwrap();
+            for row in 0..8 {
+                for col in 0..7 {
+                    assert_eq!(
+                        roi[row * 7 + col].to_bits(),
+                        full[(4 + row) * 24 + col + 11].to_bits(),
+                        "{:?}",
+                        pattern
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn returns_error_for_short_buffer() {
         let mut plane = [0.0; 1];
         assert_eq!(
@@ -141,6 +166,7 @@ mod vector_tests {
     fn roi_vectors_match_whole_image() {
         let sampler = Sampler {
             seed: 71,
+            zoom: 2.25,
             ..Sampler::default()
         };
         let mut full = [[0.0; 2]; 32 * 20];

@@ -8,6 +8,8 @@ a node graph, a PBR system or a texture-painting application.
   cellular/Voronoi distances, geometric grids, marbling, wood, grunge, scratches,
   truchet arcs, and domain warping.
 - **Three vector modes**: independently sampled channels, gradient and 2D curl.
+- Uniform **`zoom`** control for all patterns and vector fields; `1.0` keeps original
+  results, values above `1.0` enlarge details, below `1.0` reduce them.
 - Independent of display, input images and render buffers: compute any pixel by its
   **absolute coordinates**, or write an arbitrary ROI into an existing f32 or `[f32; 2]` slice.
 - Optional seamless periodic sampling for *all* presets. Period is measured in input
@@ -35,6 +37,7 @@ fn main() {
     let settings = Sampler {
         seed: 42,
         frequency: 4.0,
+        zoom: 2.0, // twice as large; anchored at [0, 0] in input coordinates
         time: 17.25, // frame 17 + subframe 0.25; never seconds
         period: None,
         ..Sampler::default()
@@ -63,6 +66,26 @@ material color, and no sampling of an input image happens in this crate.
 
 `Pattern::ALL` enumerates all 25 identifiers. Some are lightweight variants of
 the same mathematical primitives; they are not 25 independent noise algorithms.
+
+## Zoom (CP-R06)
+
+`Sampler.zoom: f32` is a uniform, dimensionless zoom applied consistently to
+all 25 scalar patterns and all three vector modes. Default: **`1.0`**.
+
+- `zoom = 2.0` doubles feature size; `zoom = 0.5` halves it.
+- Effective spatial frequency is `frequency / zoom`; **frame-based `time` does
+  not change** with zoom. The pattern's origin `[0,0]` remains fixed, so the host
+  can choose a different zoom pivot by translating its input coordinates.
+- Positive finite zoom is clamped to `0.001..=1000.0`; non-finite, zero and
+  negative values fall back to `1.0`.
+- The optional `period` is still in **unzoomed input-coordinate units**; the
+  same period and ROI coordinates remain valid at every zoom level.
+- `Gradient` and `Curl` use the effective spatial frequency for their finite-
+  difference normalization, so zoom changes their spatial features consistently.
+- **Rust API compatibility:** this adds a field to public `Sampler` struct.
+  Integrations that construct all fields explicitly must add `zoom: 1.0` (or
+  update their constructors to use `..Sampler::default()`). In the Compositor
+  UI expose this as a positive, animatable numeric parameter with default `1.0`.
 
 ## Sample or render an ROI
 
