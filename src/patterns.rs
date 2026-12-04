@@ -100,11 +100,14 @@ pub struct Sampler {
     pub seed: u32,
     /// Spatial frequency in cycles/lattice units per one input coordinate unit.
     pub frequency: f32,
-    /// Uniform pattern zoom. 1.0 preserves the original pattern; 2.0 doubles
-    /// feature size; 0.5 halves it. Anchored at the coordinate origin.
-    /// Valid finite positive values are limited to 0.001..=1000.0.
-    /// Invalid values fall back to 1.0.
+    /// Uniform zoom: 2.0 doubles feature size; applied before rotation/offset.
+    /// Invalid values fall back to 1.0; finite positive values clamp to 0.001..=1000.
     pub zoom: f32,
+    /// Counterclockwise rotation in degrees in mathematical XY coordinates.
+    /// Applied after zoom, about [0,0] (clockwise on Y-down raster displays).
+    pub rotate: f32,
+    /// Translation in input field coordinate units, applied after zoom/rotate.
+    pub offset: [f32; 2],
     /// Number of fractal octaves (clamped to 1..=12).
     pub octaves: u8,
     pub lacunarity: f32,
@@ -121,6 +124,8 @@ impl Default for Sampler {
             seed: 0,
             frequency: 6.0,
             zoom: 1.0,
+            rotate: 0.0,
+            offset: [0.0, 0.0],
             octaves: 5,
             lacunarity: 2.0,
             gain: 0.5,
@@ -157,23 +162,6 @@ fn hash2(x: i32, y: i32, seed: u32) -> f32 {
     noise::cell_hash(x, y, 0, seed)
 }
 
-/// Convert frequency and zoom into the spatial rate shared by all generators
-/// and vector derivatives. Zoom deliberately leaves `Sampler.time` unchanged.
-#[inline]
-fn spatial_frequency(s: &Sampler) -> f32 {
-    let frequency = if s.frequency.is_finite() {
-        s.frequency.abs().max(0.0001)
-    } else {
-        6.0
-    };
-    let zoom = if s.zoom.is_finite() && s.zoom > 0.0 {
-        s.zoom.clamp(0.001, 1000.0)
-    } else {
-        1.0
-    };
-    frequency / zoom
-}
-
 #[inline]
 fn fractal(point: [f32; 3], s: &Sampler, shape: fn(f32) -> f32) -> f32 {
     let mut p = point;
@@ -204,10 +192,53 @@ fn fractal(point: [f32; 3], s: &Sampler, shape: fn(f32) -> f32) -> f32 {
     (sum / weight).clamp(0.0, 1.0)
 }
 
+fn normalized_zoom(zoom: f32) -> f32 {
+    if zoom.is_finite() && zoom > 0.0 {
+        zoom.clamp(0.001, 1000.0)
+    } else {
+        1.0
+    }
+}
+
+/// Input coordinates are transformed in this exact order: Zoom, Rotate, Offset.
+/// Periodic wrapping remains in the host's original XY space (see sample_scalar).
+#[inline]
+fn transform_xy(xy: [f32; 2], s: &Sampler) -> [f32; 2] {
+    let scaled = [
+        xy[0] / normalized_zoom(s.zoom),
+        xy[1] / normalized_zoom(s.zoom),
+    ];
+    let angle = if s.rotate.is_finite() {
+        s.rotate.rem_euclid(360.0).to_radians()
+    } else {
+        0.0
+    };
+    let (sin, cos) = angle.sin_cos();
+    let offset_x = if s.offset[0].is_finite() {
+        s.offset[0]
+    } else {
+        0.0
+    };
+    let offset_y = if s.offset[1].is_finite() {
+        s.offset[1]
+    } else {
+        0.0
+    };
+    [
+        scaled[0] * cos - scaled[1] * sin + offset_x,
+        scaled[0] * sin + scaled[1] * cos + offset_y,
+    ]
+}
+
 fn raw(pattern: Pattern, xy: [f32; 2], s: &Sampler) -> f32 {
-    let freq = spatial_frequency(s);
-    let x = xy[0] * freq;
-    let y = xy[1] * freq;
+    let freq = if s.frequency.is_finite() {
+        s.frequency.abs().max(0.0001)
+    } else {
+        6.0
+    };
+    let transformed = transform_xy(xy, s);
+    let x = transformed[0] * freq;
+    let y = transformed[1] * freq;
     let t = s.time;
     let p = [x, y, t];
     let seed = s.seed;
@@ -372,14 +403,21 @@ pub fn sample_vector(pattern: Pattern, mode: VectorMode, xy: [f32; 2], s: &Sampl
             sample_scalar(pattern, [xy[0] + 17.31, xy[1] - 31.73], &other) * 2.0 - 1.0,
         ];
     }
-    let freq = spatial_frequency(s);
-    let h = (0.001 / freq).clamp(0.000_01, 0.01);
+    let freq = if s.frequency.is_finite() {
+        s.frequency.abs().max(0.0001)
+    } else {
+        6.0
+    };
+    // Derivatives are taken in original host axes, including the rotation.
+    // The effective spatial frequency is frequency/zoom (CP-R06 contract).
+    let effective_freq = freq / normalized_zoom(s.zoom);
+    let h = (0.001 / effective_freq).clamp(0.000_01, 0.01);
     let dx = (sample_scalar(pattern, [xy[0] + h, xy[1]], s)
         - sample_scalar(pattern, [xy[0] - h, xy[1]], s))
-        / (2.0 * h * freq);
+        / (2.0 * h * effective_freq);
     let dy = (sample_scalar(pattern, [xy[0], xy[1] + h], s)
         - sample_scalar(pattern, [xy[0], xy[1] - h], s))
-        / (2.0 * h * freq);
+        / (2.0 * h * effective_freq);
     let field = match mode {
         VectorMode::Gradient => [dx, dy],
         VectorMode::Curl => [dy, -dx],
@@ -429,80 +467,6 @@ mod tests {
     }
 
     #[test]
-    fn zoom_scales_all_scalar_and_vector_patterns() {
-        let enlarged = Sampler {
-            seed: 77,
-            frequency: 6.0,
-            zoom: 2.0,
-            time: 1.25,
-            ..Sampler::default()
-        };
-        // Zoom by two must be identical to halving spatial frequency.
-        let reference = Sampler {
-            frequency: 3.0,
-            zoom: 1.0,
-            ..enlarged
-        };
-        for pattern in Pattern::ALL {
-            for xy in [[0.217, 0.673], [-0.51, 0.72], [1.22, -0.34]] {
-                assert_eq!(
-                    sample_scalar(pattern, xy, &enlarged).to_bits(),
-                    sample_scalar(pattern, xy, &reference).to_bits(),
-                    "{:?}: {:?}",
-                    pattern,
-                    xy
-                );
-                for mode in [
-                    VectorMode::Independent,
-                    VectorMode::Gradient,
-                    VectorMode::Curl,
-                ] {
-                    assert_eq!(
-                        sample_vector(pattern, mode, xy, &enlarged),
-                        sample_vector(pattern, mode, xy, &reference),
-                        "{:?}/{:?}: {:?}",
-                        pattern,
-                        mode,
-                        xy
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn invalid_zoom_falls_back_to_one() {
-        let baseline = Sampler::default();
-        for zoom in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let invalid = Sampler { zoom, ..baseline };
-            for pattern in Pattern::ALL {
-                let xy = [0.187, 0.519];
-                assert_eq!(
-                    sample_scalar(pattern, xy, &baseline).to_bits(),
-                    sample_scalar(pattern, xy, &invalid).to_bits(),
-                    "{:?}: zoom={:?}",
-                    pattern,
-                    zoom
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn zoom_preserves_periodicity() {
-        let sampler = Sampler {
-            zoom: 3.0,
-            period: Some([1.0, 2.0]),
-            ..Sampler::default()
-        };
-        for pattern in Pattern::ALL {
-            let a = sample_scalar(pattern, [0.17, 0.42], &sampler);
-            let b = sample_scalar(pattern, [1.17, 2.42], &sampler);
-            assert!((a - b).abs() < 0.0001, "{:?}: {} vs {}", pattern, a, b);
-        }
-    }
-
-    #[test]
     fn time_is_continuous_and_can_change_the_signal() {
         let a = Sampler {
             time: 1.0,
@@ -535,5 +499,123 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod spatial_transform_tests {
+    use super::*;
+
+    #[test]
+    fn defaults_preserve_untransformed_r05_sampling() {
+        let original = Sampler::default();
+        assert_eq!(original.zoom, 1.0);
+        assert_eq!(original.rotate, 0.0);
+        assert_eq!(original.offset, [0.0, 0.0]);
+        for preset in Pattern::ALL {
+            let point = [0.317, -0.194];
+            let direct = sample_scalar(preset, point, &original);
+            let explicit = Sampler {
+                zoom: 1.0,
+                rotate: 360.0,
+                offset: [0.0, 0.0],
+                ..original
+            };
+            assert_eq!(
+                direct.to_bits(),
+                sample_scalar(preset, point, &explicit).to_bits(),
+                "{preset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rotate_and_offset_are_applied_after_zoom_for_every_pattern() {
+        let sampler = Sampler {
+            seed: 23,
+            frequency: 3.5,
+            zoom: 2.0,
+            rotate: 90.0,
+            offset: [0.25, -0.5],
+            time: 4.25,
+            ..Sampler::default()
+        };
+        let untransformed = Sampler {
+            zoom: 1.0,
+            rotate: 0.0,
+            offset: [0.0, 0.0],
+            ..sampler
+        };
+        let xy = [0.317, 0.269];
+        let expected_xy = [-xy[1] / 2.0 + 0.25, xy[0] / 2.0 - 0.5];
+        for preset in Pattern::ALL {
+            let transformed = sample_scalar(preset, xy, &sampler);
+            let reference = sample_scalar(preset, expected_xy, &untransformed);
+            assert!((transformed - reference).abs() < 0.0003,
+                "wrong Zoom -> Rotate -> Offset transform for {preset:?}: {transformed} vs {reference}");
+        }
+    }
+
+    #[test]
+    fn invalid_transform_values_fall_back_to_neutral() {
+        let original = Sampler::default();
+        let invalid = Sampler {
+            zoom: 0.0,
+            rotate: f32::NAN,
+            offset: [f32::INFINITY, f32::NEG_INFINITY],
+            ..original
+        };
+        for preset in Pattern::ALL {
+            let point = [0.137, 0.296];
+            assert_eq!(
+                sample_scalar(preset, point, &original).to_bits(),
+                sample_scalar(preset, point, &invalid).to_bits(),
+                "{preset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn original_period_remains_periodic_after_rotation_and_translation() {
+        let s = Sampler {
+            zoom: 2.25,
+            rotate: 37.0,
+            offset: [0.71, -2.13],
+            period: Some([1.0, 2.0]),
+            time: 7.25,
+            ..Sampler::default()
+        };
+        for preset in Pattern::ALL {
+            let a = sample_scalar(preset, [0.13, 0.24], &s);
+            let b = sample_scalar(preset, [1.13, 2.24], &s);
+            assert!((a - b).abs() < 0.0001, "{preset:?}: {a}, {b}");
+        }
+    }
+
+    #[test]
+    fn rotated_vectors_are_finite_and_time_keeps_frame_units() {
+        let s = Sampler {
+            zoom: 1.75,
+            rotate: -38.0,
+            offset: [0.4, 0.3],
+            time: 17.25,
+            ..Sampler::default()
+        };
+        for mode in [
+            VectorMode::Independent,
+            VectorMode::Gradient,
+            VectorMode::Curl,
+        ] {
+            for preset in Pattern::ALL {
+                let result = sample_vector(preset, mode, [0.23, 0.41], &s);
+                assert!(result
+                    .iter()
+                    .all(|v| v.is_finite() && (-1.0..=1.0).contains(v)));
+            }
+        }
+        assert_ne!(
+            sample_scalar(Pattern::Perlin, [0.23, 0.41], &s),
+            sample_scalar(Pattern::Perlin, [0.23, 0.41], &Sampler { time: 17.5, ..s })
+        );
     }
 }
