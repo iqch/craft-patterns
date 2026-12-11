@@ -3,4 +3,5 @@
 **/.versions/
 *.ppm
 *.log
+*.zip
 /scripts/build/reports/
